@@ -460,6 +460,8 @@ function normalizeReturning(v) {
     // which Vanabhojanam: 'vizag' (default) or 'kkd' (Kakinada). Left out when not
     // sent, so saving the form from an older admin page keeps the trip's choice.
     ...(r.source !== undefined ? { source: normalizeSource(r.source) } : {}),
+    // auto-sync pulls who attended (default) or everyone who paid
+    ...(r.syncWho !== undefined ? { syncWho: r.syncWho === 'paid' ? 'paid' : 'attended' } : {}),
   };
 }
 

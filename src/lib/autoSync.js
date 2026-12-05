@@ -3,6 +3,9 @@ const { hasEnded } = require('./events');
 const { mergeAttendees } = require('./attendees');
 const { fetchAttendees, configured, sourceOf } = require('./vanabhojanam');
 
+// Who a trip pulls: 'attended' (default) or 'paid' (everyone who registered and paid).
+const whoOf = (e) => (e && e.returning && e.returning.syncWho === 'paid' ? 'paid' : 'attended');
+
 // Keeps each opted-in trip's Excel/special-price list topped up from Vanabhojanam.
 // A trip opts in with "Sync automatically every hour" in the admin
 // (event.returning.autoSync). Only people who actually ATTENDED are pulled, only
@@ -25,21 +28,22 @@ async function runAutoSync() {
 
     // One call per Vanabhojanam (Vizag / Kakinada) serves every trip that uses it.
     const fetched = new Map();
-    async function listFor(source) {
-      if (!fetched.has(source)) {
+    async function listFor(source, who) {
+      const key = source + ':' + who;
+      if (!fetched.has(key)) {
         let value = { attendees: null, error: null };
         if (!configured(source)) value.error = 'not configured';
         else {
-          try { value.attendees = await fetchAttendees('attended', source); } catch (err) { value.error = err.message; }
+          try { value.attendees = await fetchAttendees(who, source); } catch (err) { value.error = err.message; }
         }
-        fetched.set(source, value);
+        fetched.set(key, value);
       }
-      return fetched.get(source);
+      return fetched.get(key);
     }
 
     const now = new Date().toISOString();
     for (const e of due) {
-      const { attendees, error: fetchError } = await listFor(sourceOf(e));
+      const { attendees, error: fetchError } = await listFor(sourceOf(e), whoOf(e));
       const set = { 'returning.lastSyncAt': now };
       if (fetchError) {
         set['returning.lastSyncError'] = fetchError;
