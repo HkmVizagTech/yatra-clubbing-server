@@ -2,22 +2,43 @@ const config = require('../config');
 
 // Reads the list of people who attended Vanabhojanam from its integration API
 // (GET /integrations/attendees, x-api-key). Returns [{ name, phone }].
-function configured() {
-  return Boolean(config.vanabhojanam.apiUrl && config.vanabhojanam.apiKey);
+//
+// Two Vanabhojanams speak the same API: Vizag ('vizag', the default) and
+// Kakinada ('kkd'). Each trip picks one with event.returning.source.
+const SOURCES = ['vizag', 'kkd'];
+function normalizeSource(s) {
+  return SOURCES.includes(s) ? s : 'vizag';
+}
+function connection(source) {
+  const vb = config.vanabhojanam;
+  return normalizeSource(source) === 'kkd' ? (vb.kkd || {}) : vb;
+}
+function sourceOf(event) {
+  return normalizeSource(event && event.returning && event.returning.source);
+}
+function missingVars(source) {
+  const c = connection(source);
+  const pre = normalizeSource(source) === 'kkd' ? 'VANABHOJANAM_KKD_' : 'VANABHOJANAM_';
+  return [!c.apiUrl && pre + 'API_URL', !c.apiKey && pre + 'API_KEY'].filter(Boolean);
+}
+function configured(source) {
+  const c = connection(source);
+  return Boolean(c.apiUrl && c.apiKey);
 }
 
 // who: 'attended' (default — scanned in at the gate) or 'paid' (everyone who paid)
-async function fetchAttendees(who = 'attended') {
-  if (!configured()) {
-    const e = new Error('The Vanabhojanam connection is not set up on the server (VANABHOJANAM_API_URL / VANABHOJANAM_API_KEY).');
+async function fetchAttendees(who = 'attended', source = 'vizag') {
+  if (!configured(source)) {
+    const e = new Error('The Vanabhojanam connection is not set up on the server (' + missingVars(source).join(' / ') + ').');
     e.code = 'NOT_CONFIGURED';
     throw e;
   }
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 20000);
   try {
-    const r = await fetch(config.vanabhojanam.apiUrl + '/integrations/attendees?who=' + (who === 'paid' ? 'paid' : 'attended'), {
-      headers: { 'x-api-key': config.vanabhojanam.apiKey, accept: 'application/json' },
+    const c = connection(source);
+    const r = await fetch(c.apiUrl + '/integrations/attendees?who=' + (who === 'paid' ? 'paid' : 'attended'), {
+      headers: { 'x-api-key': c.apiKey, accept: 'application/json' },
       signal: ctl.signal,
     });
     if (r.status === 401) throw new Error('Vanabhojanam rejected the API key.');
@@ -47,19 +68,21 @@ const memory = new Map();
 const KEEP_MS = 10 * 60 * 1000;      // known / attended answers
 const KEEP_UNKNOWN_MS = 2 * 60 * 1000; // "not found"
 
-async function lookupPerson(phone) {
-  if (!configured()) return null;
+async function lookupPerson(phone, source = 'vizag') {
+  if (!configured(source)) return null;
   const p = String(phone || '').replace(/\D/g, '').slice(-10);
   if (!/^[6-9][0-9]{9}$/.test(p)) return null;
 
-  const hit = memory.get(p);
+  const memKey = normalizeSource(source) + ':' + p;
+  const hit = memory.get(memKey);
   if (hit && hit.until > Date.now()) return hit.value;
 
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 6000);
   try {
-    const r = await fetch(config.vanabhojanam.apiUrl + '/integrations/person?phone=' + p, {
-      headers: { 'x-api-key': config.vanabhojanam.apiKey, accept: 'application/json' },
+    const c = connection(source);
+    const r = await fetch(c.apiUrl + '/integrations/person?phone=' + p, {
+      headers: { 'x-api-key': c.apiKey, accept: 'application/json' },
       signal: ctl.signal,
     });
     if (!r.ok) return null;
@@ -67,7 +90,7 @@ async function lookupPerson(phone) {
     if (!body || body.status !== 'success') return null;
     const value = { found: !!body.found, attended: !!body.attended, person: body.person || null };
     if (memory.size > 2000) memory.clear();
-    memory.set(p, { value, until: Date.now() + (value.found ? KEEP_MS : KEEP_UNKNOWN_MS) });
+    memory.set(memKey, { value, until: Date.now() + (value.found ? KEEP_MS : KEEP_UNKNOWN_MS) });
     return value;
   } catch (e) {
     return null;
@@ -78,4 +101,4 @@ async function lookupPerson(phone) {
 
 function forgetLookups() { memory.clear(); }
 
-module.exports = { configured, fetchAttendees, lookupPerson, forgetLookups };
+module.exports = { configured, fetchAttendees, lookupPerson, forgetLookups, sourceOf, normalizeSource, missingVars, SOURCES };

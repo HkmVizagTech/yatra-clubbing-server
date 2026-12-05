@@ -1,5 +1,5 @@
 const { isReturningAttendee } = require('./attendees');
-const { lookupPerson } = require('./vanabhojanam');
+const { lookupPerson, sourceOf } = require('./vanabhojanam');
 
 /**
  * Is this number a "returning" attendee for this trip? Two ways in:
@@ -11,7 +11,7 @@ const { lookupPerson } = require('./vanabhojanam');
 async function isReturning(event, phone) {
   if (await isReturningAttendee(String(event._id), phone)) return true;
   if (event.returning && event.returning.liveLookup === true) {
-    const found = await lookupPerson(phone);
+    const found = await lookupPerson(phone, sourceOf(event));
     return !!(found && found.attended);
   }
   return false;

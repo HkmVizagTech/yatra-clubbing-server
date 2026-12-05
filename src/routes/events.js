@@ -16,7 +16,7 @@ const {
 } = require('../lib/events');
 
 const { mergeAttendees, attendeeSummary, clearAttendees, listAttendees, removeAttendee } = require('../lib/attendees');
-const { fetchAttendees, configured: vbConfigured } = require('../lib/vanabhojanam');
+const { fetchAttendees, configured: vbConfigured, sourceOf, normalizeSource, missingVars } = require('../lib/vanabhojanam');
 
 const router = express.Router();
 
@@ -229,18 +229,17 @@ router.post('/:id/attendees', async (req, res) => {
 // from Excel stays; people already on the list are not duplicated).
 router.post('/:id/attendees/sync', async (req, res) => {
   if (!requireAdmin(req, res)) return;
-  if (!vbConfigured()) {
-    // Say exactly which one is empty, so the fix is obvious on Railway.
-    const cfg = require('../config').vanabhojanam;
-    const missing = [!cfg.apiUrl && 'VANABHOJANAM_API_URL', !cfg.apiKey && 'VANABHOJANAM_API_KEY'].filter(Boolean);
-    return res.status(503).json({ error: `The Vanabhojanam connection is not set up on this server. Missing variable on the Yatra backend: ${missing.join(' and ')}. Add it in Railway, then deploy.` });
-  }
   try {
     const event = await getEventBySlug(req.params.id);
     if (!event) return res.status(404).json({ error: 'Not found' });
+    const source = sourceOf(event);
+    if (!vbConfigured(source)) {
+      // Say exactly which one is empty, so the fix is obvious on Railway.
+      return res.status(503).json({ error: `The Vanabhojanam connection is not set up on this server. Missing variable on the Yatra backend: ${missingVars(source).join(' and ')}. Add it in Railway, then deploy.` });
+    }
     let attendees;
     try {
-      attendees = await fetchAttendees(req.body && req.body.who === 'paid' ? 'paid' : 'attended');
+      attendees = await fetchAttendees(req.body && req.body.who === 'paid' ? 'paid' : 'attended', source);
     } catch (e) {
       return res.status(502).json({ error: e.message });
     }
@@ -458,6 +457,9 @@ function normalizeReturning(v) {
     // look each person up in Vanabhojanam while they register: fill in their details,
     // and give the special price + no ID to those who attended (see lib/pricing.js)
     liveLookup: r.liveLookup === true,
+    // which Vanabhojanam: 'vizag' (default) or 'kkd' (Kakinada). Left out when not
+    // sent, so saving the form from an older admin page keeps the trip's choice.
+    ...(r.source !== undefined ? { source: normalizeSource(r.source) } : {}),
   };
 }
 

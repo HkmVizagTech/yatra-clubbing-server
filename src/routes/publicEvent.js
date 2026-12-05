@@ -1,7 +1,7 @@
 const express = require('express');
 const { getActiveEvent, getActiveEvents, getEventBySlug } = require('../lib/events');
 const { hasAttendeeList, isReturningAttendee } = require('../lib/attendees');
-const { lookupPerson } = require('../lib/vanabhojanam');
+const { lookupPerson, sourceOf } = require('../lib/vanabhojanam');
 const { findPaidRegistration } = require('../lib/duplicates');
 
 const router = express.Router();
@@ -210,7 +210,7 @@ router.post('/check-attendee', async (req, res) => {
     let attended = false;
     let prefill = null;
     if (live) {
-      const found = await lookupPerson(body.phone);
+      const found = await lookupPerson(body.phone, sourceOf(event));
       if (found) {
         known = found.found;
         attended = found.attended;

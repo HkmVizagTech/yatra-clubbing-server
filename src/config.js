@@ -51,6 +51,12 @@ const config = {
     // Tolerates a missing scheme ("host.up.railway.app") and a trailing slash.
     apiUrl: (process.env.VANABHOJANAM_API_URL || '').trim().replace(/\/+$/, '').replace(/^(?!https?:\/\/)(?=.)/i, 'https://'),
     apiKey: process.env.VANABHOJANAM_API_KEY,
+    // Kakinada's Vanabhojanam (kakinada-site-server, base URL ends in /vanabhojanam).
+    // A trip picks it with returning.source = 'kkd'.
+    kkd: {
+      apiUrl: (process.env.VANABHOJANAM_KKD_API_URL || '').trim().replace(/\/+$/, '').replace(/^(?!https?:\/\/)(?=.)/i, 'https://'),
+      apiKey: process.env.VANABHOJANAM_KKD_API_KEY,
+    },
   },
   cloudinary: {
     cloudName: process.env.CLOUDINARY_CLOUD_NAME,

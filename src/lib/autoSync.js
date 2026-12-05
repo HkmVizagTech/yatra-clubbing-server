@@ -1,7 +1,7 @@
 const { getDb } = require('./mongodb');
 const { hasEnded } = require('./events');
 const { mergeAttendees } = require('./attendees');
-const { fetchAttendees, configured } = require('./vanabhojanam');
+const { fetchAttendees, configured, sourceOf } = require('./vanabhojanam');
 
 // Keeps each opted-in trip's Excel/special-price list topped up from Vanabhojanam.
 // A trip opts in with "Sync automatically every hour" in the admin
@@ -11,7 +11,7 @@ let running = false;
 
 async function runAutoSync() {
   if (running) return { skipped: 'already running' };
-  if (!configured()) return { skipped: 'not configured' };
+  if (!configured('vizag') && !configured('kkd')) return { skipped: 'not configured' };
   running = true;
   const summary = [];
   try {
@@ -23,17 +23,23 @@ async function runAutoSync() {
     );
     if (due.length === 0) return { synced: 0, trips: [] };
 
-    // One call to Vanabhojanam serves every trip.
-    let attendees = null;
-    let fetchError = null;
-    try {
-      attendees = await fetchAttendees('attended');
-    } catch (e) {
-      fetchError = e.message;
+    // One call per Vanabhojanam (Vizag / Kakinada) serves every trip that uses it.
+    const fetched = new Map();
+    async function listFor(source) {
+      if (!fetched.has(source)) {
+        let value = { attendees: null, error: null };
+        if (!configured(source)) value.error = 'not configured';
+        else {
+          try { value.attendees = await fetchAttendees('attended', source); } catch (err) { value.error = err.message; }
+        }
+        fetched.set(source, value);
+      }
+      return fetched.get(source);
     }
 
     const now = new Date().toISOString();
     for (const e of due) {
+      const { attendees, error: fetchError } = await listFor(sourceOf(e));
       const set = { 'returning.lastSyncAt': now };
       if (fetchError) {
         set['returning.lastSyncError'] = fetchError;
