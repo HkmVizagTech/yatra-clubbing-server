@@ -1,7 +1,7 @@
 const config = require('../config');
 const { getDb, isMongoConfigured } = require('./mongodb');
 const { findPaidRegistration } = require('./duplicates');
-const { confirmIfDue } = require('./confirm');
+const { confirmIfDue, autoApproveIfOn } = require('./confirm');
 
 // Bookings whose money was taken but whose row still says "pending".
 //
@@ -40,8 +40,9 @@ async function markPaid(row, { paymentId, orderId, via }) {
     { returnDocument: 'after' }
   );
   if (!updated) return null; // someone else got there first
-  await confirmIfDue(updated);
-  return updated;
+  const row2 = updated.duplicate_of ? updated : await autoApproveIfOn(updated);
+  await confirmIfDue(row2);
+  return row2;
 }
 
 function razorpayAuth() {

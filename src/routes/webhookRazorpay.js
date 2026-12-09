@@ -2,7 +2,7 @@ const crypto = require('crypto');
 const express = require('express');
 const config = require('../config');
 const { getDb, isMongoConfigured } = require('../lib/mongodb');
-const { confirmIfDue } = require('../lib/confirm');
+const { confirmIfDue, autoApproveIfOn } = require('../lib/confirm');
 const { findPaidRegistration } = require('../lib/duplicates');
 
 const router = express.Router();
@@ -205,7 +205,7 @@ router.post('/', async (req, res) => {
       order_id: orderId, payment_id: payment.id, ref: row.ref, matched: 1,
     });
 
-    await confirmIfDue(row);
+    await confirmIfDue(row.duplicate_of ? row : await autoApproveIfOn(row));
     return res.json({ ok: true, reconciled: true });
   } catch (e) {
     // A non-2xx makes Razorpay retry, which is what we want for a transient

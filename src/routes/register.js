@@ -7,6 +7,7 @@ const { parseDataUri } = require('../lib/cloudinary'); // just the data-URI pars
 const { resolvePrice } = require('../lib/pricing');
 const { findPaidRegistration, ALREADY_REGISTERED } = require('../lib/duplicates');
 const { uploadStudentId, signedIdUrl } = require('../lib/storage');
+const { autoApproveOn } = require('../lib/confirm');
 
 const router = express.Router();
 
@@ -191,6 +192,15 @@ router.post('/', async (req, res) => {
     const existingRow = await db.collection('registrations').findOne(query, { projection: { payment_status: 1, order_id: 1 } });
     if (paidNow) setFields.payment_status = 'paid';
     else if (!existingRow || existingRow.payment_status !== 'paid') setFields.payment_status = 'pending';
+    // Trip set to approve students automatically once they pay (not a duplicate payment).
+    if (paidNow && passType === 'student' && !duplicateOf && autoApproveOn(event)) {
+      const cur = await db.collection('registrations').findOne(query, { projection: { student_status: 1 } });
+      if (!cur || !/^rejected/.test(String(cur.student_status || ''))) {
+        setFields.student_status = 'verified';
+        setFields.approved_by = 'auto (paid)';
+        setFields.approved_at = now;
+      }
+    }
     if (existingRow && existingRow.payment_status === 'paid' && !paidNow) {
       delete setFields.payment_id;
       delete setFields.payment_signature;
