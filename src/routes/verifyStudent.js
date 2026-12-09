@@ -27,6 +27,12 @@ router.post('/', async (req, res) => {
 
   try {
     const db = await getDb();
+    // Only a paid booking can be approved or rejected; an unpaid one may never complete.
+    const current = await db.collection('registrations').findOne({ ref }, { projection: { payment_status: 1 } });
+    if (!current) return res.status(404).json({ updated: false, error: 'Booking not found' });
+    if (current.payment_status !== 'paid') {
+      return res.status(409).json({ updated: false, error: 'This booking is not paid yet. Approve or reject it after the payment goes through.' });
+    }
     const row = await db.collection('registrations').findOneAndUpdate(
       { ref },
       { $set: { student_status: newStatus } },
