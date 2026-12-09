@@ -45,6 +45,9 @@ stub('./src/lib/storage.js', {
   signedIdUrl: async (k) => 'https://signed.example/' + k,
 });
 
+require('./src/config').razorpay.keySecret = 'secret';
+const signed = (paymentId, orderId) => ({ paymentId, orderId, status: 'paid', signature: require('crypto').createHmac('sha256', 'secret').update(`${orderId}|${paymentId}`).digest('hex') });
+
 const express = require('express');
 const registerRouter = require('./src/routes/register');
 const { hasEnded, tripEndsAt } = require('./src/lib/events');
@@ -116,7 +119,7 @@ test('student ID: a good photo is sent to Cloudflare R2 and only its key is stor
 });
 
 test('student ID: the later save for the same booking (after payment) reuses the stored ID', async () => {
-  const r = await post(person({ event_code: 'LIVE', ref: 'L-2', tickets: { student: 1 }, pass_key: 'student', payment: { paymentId: 'pay_1', status: 'paid' } }));
+  const r = await post(person({ event_code: 'LIVE', ref: 'L-2', tickets: { student: 1 }, pass_key: 'student', payment: signed('pay_1', 'order_1') }));
   assert.equal(r.status, 200);
   const row = await coll('registrations').findOne({ ref: 'L-2' });
   assert.match(row.id_card_key, /L-2/);
@@ -146,7 +149,7 @@ test('an ended trip takes no NEW bookings…', async () => {
 });
 
 test('…but a booking whose payment already went through is still saved', async () => {
-  const r = await post(person({ event_code: 'OLD', ref: 'O-2', tickets: { working: 1 }, pass_key: 'working', payment: { paymentId: 'pay_9', orderId: 'order_9', status: 'paid' } }));
+  const r = await post(person({ event_code: 'OLD', ref: 'O-2', tickets: { working: 1 }, pass_key: 'working', payment: signed('pay_9', 'order_9') }));
   assert.equal(r.status, 200);
   const row = await coll('registrations').findOne({ ref: 'O-2' });
   assert.equal(row.payment_status, 'paid');

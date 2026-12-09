@@ -535,6 +535,8 @@ function sanitizeBody(body) {
     },
     payments: {
       receiptPrefix: String(p.receiptPrefix || 'YC-'),
+      // send the WhatsApp booking confirmation as soon as they pay (default), or let the admin send it
+      instantConfirm: p.instantConfirm !== false,
       whatsapp: {
         booking: String(w.booking || ''),
         studentApproved: String(w.studentApproved || ''),

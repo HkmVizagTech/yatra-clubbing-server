@@ -90,6 +90,7 @@ app.use('/api/registrations', registrationsRouter);
 app.use('/api/register', registerRouter);
 app.use('/api/create-order', createOrderRouter);
 app.use('/api/verify-payment', verifyPaymentRouter);
+app.use('/api/razorpay/callback', require('./routes/razorpayCallback'));
 app.use('/api/verify-student', verifyStudentRouter);
 app.use('/api/whatsapp', whatsappRouter);
 app.use('/api/colleges', collegesPublicRouter);
@@ -128,5 +129,8 @@ app.listen(config.port, () => {
     setInterval(() => closeExpiredEvents(true).catch(() => {}), 5 * 60 * 1000).unref();
     // Top up each opted-in trip's special-price list from Vanabhojanam every hour.
     require('./lib/autoSync').startAutoSync(process.env.AUTO_SYNC_MINUTES || 10);
+    // Ask Razorpay about recent unpaid bookings, in case the browser and the
+    // webhook both missed a payment that went through.
+    require('./lib/paymentReconcile').startPaymentReconcile(process.env.PAYMENT_RECONCILE_MINUTES || 3);
   }
 });

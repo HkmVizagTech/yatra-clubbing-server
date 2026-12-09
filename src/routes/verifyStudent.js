@@ -3,6 +3,7 @@ const { getDb, isMongoConfigured } = require('../lib/mongodb');
 const { isAdminAuthorized } = require('../lib/auth');
 const { getEventBySlug } = require('../lib/events');
 const { sendStudentOutcome } = require('../lib/whatsapp');
+const { confirmIfDue, instantConfirmOn } = require('../lib/confirm');
 
 const router = express.Router();
 
@@ -41,9 +42,15 @@ router.post('/', async (req, res) => {
         ? await getEventBySlug(row.event_slug || row.event_code).catch(() => null)
         : null;
 
-      // Not awaited: the admin's approve/reject click must not wait on WhatsApp,
-      // and sendStudentOutcome never throws.
-      sendStudentOutcome(row, event, { approved: action === 'approve', reason });
+      // Not awaited: the admin's approve/reject click must not wait on WhatsApp;
+      // neither call throws.
+      // On a trip that does NOT confirm instantly, approving a paid booking is
+      // what sends its booking confirmation (in place of the "ID approved" note).
+      if (action === 'approve' && !instantConfirmOn(event) && row.payment_status === 'paid' && !row.whatsapp_sent_at) {
+        confirmIfDue(row, { event, force: true });
+      } else {
+        sendStudentOutcome(row, event, { approved: action === 'approve', reason });
+      }
     }
 
     return res.json({ updated: true, ref, status: newStatus });

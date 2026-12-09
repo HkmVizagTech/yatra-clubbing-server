@@ -1,4 +1,6 @@
+const crypto = require('crypto');
 const express = require('express');
+const config = require('../config');
 const { getDb, isMongoConfigured } = require('../lib/mongodb');
 const { getEventBySlug, getNextRef } = require('../lib/events');
 const { parseDataUri } = require('../lib/cloudinary'); // just the data-URI parser; uploads go to R2 (lib/storage.js)
@@ -7,6 +9,18 @@ const { findPaidRegistration, ALREADY_REGISTERED } = require('../lib/duplicates'
 const { uploadStudentId, signedIdUrl } = require('../lib/storage');
 
 const router = express.Router();
+
+// A payment from the browser is only trusted when Razorpay's signature checks
+// out (HMAC of "order_id|payment_id" with our key secret). Anything else stays
+// pending; the webhook / reconciler confirm it with Razorpay directly.
+function paymentIsGenuine(p) {
+  const secret = config.razorpay.keySecret;
+  if (!secret || !p || !p.paymentId || !p.orderId || !p.signature) return false;
+  const expected = crypto.createHmac('sha256', secret).update(`${p.orderId}|${p.paymentId}`).digest('hex');
+  const a = Buffer.from(expected);
+  const b = Buffer.from(String(p.signature));
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
 
 // Seat and accommodation on a yatra are allocated separately for men and
 // women, so every student registration carries one of exactly these two.
@@ -21,6 +35,8 @@ router.post('/', async (req, res) => {
     return res.json({ saved: false, configured: false });
   }
 
+  const sentPayment = b.payment || {};
+  const paidNow = paymentIsGenuine(sentPayment);
   const eventSlug = String(b.event_code || b.event_slug || b.eventSlug || '');
   const event = eventSlug ? await getEventBySlug(eventSlug) : null;
   if (eventSlug && !event) {
@@ -31,7 +47,7 @@ router.post('/', async (req, res) => {
   // Closed (or ended) trips take no NEW bookings. A booking that already exists,
   // or one that is being saved after a payment went through, must still be saved.
   if (event && event.status !== 'active') {
-    const paid = !!(b.payment && b.payment.paymentId);
+    const paid = paidNow;
     let existing = null;
     if (!paid && b.ref) {
       try { existing = await (await getDb()).collection('registrations').findOne({ ref: b.ref }, { projection: { _id: 1 } }); } catch { /* treated as new */ }
@@ -42,7 +58,8 @@ router.post('/', async (req, res) => {
   }
 
   const tickets = b.tickets || {};
-  const payment = b.payment || {};
+  // An unverified payment is kept for reference but does NOT make the booking paid.
+  const payment = paidNow ? sentPayment : { orderId: sentPayment.orderId };
 
   // The pass decides who the booking is for. The event (set in admin) is the
   // source of truth: a tier flagged requiresStudentId is a student pass, any
@@ -87,7 +104,7 @@ router.post('/', async (req, res) => {
     try {
       const dup = await findPaidRegistration(event.code, phone, b.ref);
       if (dup) {
-        if (!(b.payment && b.payment.paymentId)) {
+        if (!paidNow) {
           return res.status(409).json({ saved: false, already_registered: true, error: ALREADY_REGISTERED });
         }
         duplicateOf = dup.ref;
@@ -159,7 +176,7 @@ router.post('/', async (req, res) => {
     payment_id: payment.paymentId || null,
     order_id: payment.orderId || null,
     payment_signature: payment.signature || null,
-    payment_status: payment.status || (payment.paymentId ? 'paid' : 'pending'),
+    ...(paidNow ? { paid_via: 'browser' } : {}),
     raw: { ...b, id_card: undefined, idCard: undefined },
     updated_at: now,
   };
@@ -170,12 +187,23 @@ router.post('/', async (req, res) => {
     // place when payment completes (no duplicate row).
     const query = { ref: b.ref };
     if (eventCode) query.event_code = eventCode;
+    // Never move a paid booking back to pending (a late pre-save, a retry).
+    const existingRow = await db.collection('registrations').findOne(query, { projection: { payment_status: 1, order_id: 1 } });
+    if (paidNow) setFields.payment_status = 'paid';
+    else if (!existingRow || existingRow.payment_status !== 'paid') setFields.payment_status = 'pending';
+    if (existingRow && existingRow.payment_status === 'paid' && !paidNow) {
+      delete setFields.payment_id;
+      delete setFields.payment_signature;
+      if (!setFields.order_id) delete setFields.order_id;
+    }
+    // Keep the order id create-order stored if this save doesn't carry one.
+    if (!setFields.order_id && existingRow && existingRow.order_id) delete setFields.order_id;
     await db.collection('registrations').updateOne(
       query,
       { $set: setFields, $setOnInsert: { created_at: now } },
       { upsert: true }
     );
-    res.json({ saved: true });
+    res.json({ saved: true, paid: paidNow || !!(existingRow && existingRow.payment_status === 'paid') });
   } catch (e) {
     res.status(502).json({ saved: false, error: String(e) });
   }

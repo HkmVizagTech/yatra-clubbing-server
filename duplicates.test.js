@@ -42,6 +42,8 @@ const express = require('express');
 const config = require('./src/config');
 config.razorpay.keyId = 'rzp_test_x';
 config.razorpay.keySecret = 'secret';
+// A payment as Razorpay's checkout hands it back: signed with the key secret.
+const signed = (paymentId, orderId) => ({ paymentId, orderId, status: 'paid', signature: require('crypto').createHmac('sha256', 'secret').update(`${orderId}|${paymentId}`).digest('hex') });
 const registerRouter = require('./src/routes/register');
 const orderRouter = require('./src/routes/createOrder');
 const publicRouter = require('./src/routes/publicEvent');
@@ -76,7 +78,7 @@ const post = async (path, body) => {
   const r = await fetch(base + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
   return { status: r.status, json: await r.json().catch(() => ({})) };
 };
-const PAID = { paymentId: 'pay_1', orderId: 'order_1', status: 'paid' };
+const PAID = signed('pay_1', 'order_1');
 const booking = (extra) => ({ name: 'Ravi', phone: '9810000001', age: 24, gender: 'male', tickets: { working: 1 }, pass_key: 'working', event_code: 'T1', ...extra });
 
 test('a paid booking is saved; the same number cannot start another one', async () => {
@@ -119,13 +121,13 @@ test('saving the SAME booking again is fine (it is the same booking, not a secon
 });
 
 test('two tabs both paid: the second booking is kept (money was taken) and flagged for the admin', async () => {
-  const r = await post('/api/register', booking({ ref: 'D-4', payment: { paymentId: 'pay_2', orderId: 'order_2', status: 'paid' } }));
+  const r = await post('/api/register', booking({ ref: 'D-4', payment: signed('pay_2', 'order_2') }));
   assert.equal(r.status, 200, 'not thrown away');
   assert.equal((await coll('registrations').findOne({ ref: 'D-4' })).duplicate_of, 'D-1');
 });
 
 test('the same number may book a DIFFERENT trip', async () => {
-  const r = await post('/api/register', booking({ ref: 'X-1', event_code: 'T2', payment: { paymentId: 'pay_3', orderId: 'order_3', status: 'paid' } }));
+  const r = await post('/api/register', booking({ ref: 'X-1', event_code: 'T2', payment: signed('pay_3', 'order_3') }));
   assert.equal(r.status, 200);
   assert.equal((await coll('registrations').findOne({ ref: 'X-1' })).duplicate_of, null);
 });

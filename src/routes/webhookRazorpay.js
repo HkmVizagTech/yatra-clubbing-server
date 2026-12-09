@@ -2,8 +2,8 @@ const crypto = require('crypto');
 const express = require('express');
 const config = require('../config');
 const { getDb, isMongoConfigured } = require('../lib/mongodb');
-const { getEventBySlug } = require('../lib/events');
-const { sendBookingConfirmation } = require('../lib/whatsapp');
+const { confirmIfDue } = require('../lib/confirm');
+const { findPaidRegistration } = require('../lib/duplicates');
 
 const router = express.Router();
 
@@ -43,16 +43,17 @@ async function audit(db, entry) {
   }
 }
 
-async function sendConfirmation(row) {
-  if (!row.phone) return;
-
-  // The event supplies name, date, timing and venue, so this template works
-  // unchanged for every future yatra.
-  const eventDoc = (row.event_slug || row.event_code)
-    ? await getEventBySlug(row.event_slug || row.event_code).catch(() => null)
-    : null;
-
-  return sendBookingConfirmation(row, eventDoc);
+// Receipt prefixes of Yatra trips (YC-, RT-, VR-, …), so an unmatched paid order
+// can be told apart from the other apps sharing this Razorpay account.
+async function isYatraReceipt(db, receipt) {
+  if (typeof receipt !== 'string' || !/^[A-Za-z0-9]{1,6}-/.test(receipt)) return false;
+  const prefix = receipt.slice(0, receipt.indexOf('-') + 1).toUpperCase();
+  if (prefix === 'YC-') return true;
+  try {
+    return !!(await db.collection('events').findOne({ 'payments.receiptPrefix': prefix }, { projection: { _id: 1 } }));
+  } catch (e) {
+    return false;
+  }
 }
 
 // Razorpay sends application/json; we need the RAW body to verify the
@@ -147,6 +148,16 @@ router.post('/', async (req, res) => {
     // Paid. The `$ne: 'paid'` guard makes this idempotent: whichever of
     // payment.captured / order.paid arrives first does the work, and the second
     // (and any retry) finds nothing to change.
+    // A second payment from a number that already has a paid booking for the
+    // trip is flagged duplicate_of (refund it) and gets no second message.
+    let duplicateOf = null;
+    try {
+      const target = await db.collection('registrations').findOne({ ...match, payment_status: { $ne: 'paid' } });
+      if (target) {
+        const dup = await findPaidRegistration(target.event_code, target.phone, target.ref);
+        if (dup) duplicateOf = dup.ref;
+      }
+    } catch (e) { /* unknown: not flagged */ }
     const row = await db.collection('registrations').findOneAndUpdate(
       { ...match, payment_status: { $ne: 'paid' } },
       {
@@ -154,6 +165,8 @@ router.post('/', async (req, res) => {
           payment_status: 'paid',
           payment_id: payment.id,
           order_id: orderId,
+          paid_via: 'webhook',
+          ...(duplicateOf ? { duplicate_of: duplicateOf } : {}),
           updated_at: new Date(),
         },
       },
@@ -176,7 +189,7 @@ router.post('/', async (req, res) => {
         // booking. Logging that at warning level buried the real problems in
         // red, so an unknown order is now an ordinary info line; only an order
         // carrying one of OUR receipt prefixes is worth shouting about.
-        const ours = typeof receipt === 'string' && /^YC-/i.test(receipt);
+        const ours = await isYatraReceipt(db, receipt);
         if (ours) {
           console.warn('[webhook/razorpay] PAID but no matching Yatra booking — order', orderId, 'receipt', receipt);
         } else {
@@ -192,7 +205,7 @@ router.post('/', async (req, res) => {
       order_id: orderId, payment_id: payment.id, ref: row.ref, matched: 1,
     });
 
-    await sendConfirmation(row);
+    await confirmIfDue(row);
     return res.json({ ok: true, reconciled: true });
   } catch (e) {
     // A non-2xx makes Razorpay retry, which is what we want for a transient
